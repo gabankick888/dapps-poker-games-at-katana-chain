@@ -1,0 +1,152 @@
+
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+interface IERC20 {
+    function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+}
+
+contract KatanaPoker {
+
+    IERC20 public token;
+
+    uint256 public nextGameId = 1;
+
+    struct Player {
+        address wallet;
+        uint256 chips;
+        bool folded;
+        bool joined;
+    }
+
+    struct Game {
+        uint256 buyIn;
+        uint256 pot;
+        uint256 maxPlayers;
+        bool started;
+        bool finished;
+        address winner;
+        address[] players;
+    }
+
+    mapping(uint256 => Game) public games;
+    mapping(uint256 => mapping(address => Player)) public playerInfo;
+
+    event GameCreated(uint256 gameId, uint256 buyIn);
+    event PlayerJoined(uint256 gameId, address player);
+    event GameStarted(uint256 gameId);
+    event PlayerFolded(uint256 gameId, address player);
+    event WinnerDeclared(uint256 gameId, address winner, uint256 prize);
+
+    constructor(address tokenAddress) {
+        token = IERC20(tokenAddress);
+    }
+
+    // Create poker table
+    function createGame(
+        uint256 buyIn,
+        uint256 maxPlayers
+    ) external {
+
+        require(buyIn > 0, "Invalid buy in");
+        require(maxPlayers >= 2 && maxPlayers <= 6, "Invalid players");
+
+        uint256 id = nextGameId++;
+
+        Game storage game = games[id];
+
+        game.buyIn = buyIn;
+        game.maxPlayers = maxPlayers;
+
+        emit GameCreated(id, buyIn);
+    }
+
+    // Join poker table
+    function joinGame(uint256 gameId) external {
+
+        Game storage game = games[gameId];
+
+        require(!game.started, "Game started");
+        require(!game.finished, "Game finished");
+        require(game.players.length < game.maxPlayers, "Table full");
+        require(!playerInfo[gameId][msg.sender].joined, "Already joined");
+
+        require(
+            token.transferFrom(msg.sender, address(this), game.buyIn),
+            "Payment failed"
+        );
+
+        game.players.push(msg.sender);
+        game.pot += game.buyIn;
+
+        playerInfo[gameId][msg.sender] = Player({
+            wallet: msg.sender,
+            chips: game.buyIn,
+            folded: false,
+            joined: true
+        });
+
+        emit PlayerJoined(gameId, msg.sender);
+    }
+
+    // Start poker game
+    function startGame(uint256 gameId) external {
+
+        Game storage game = games[gameId];
+
+        require(!game.started, "Already started");
+        require(game.players.length >= 2, "Need more players");
+
+        game.started = true;
+
+        emit GameStarted(gameId);
+    }
+
+    // Fold
+    function fold(uint256 gameId) external {
+
+        Game storage game = games[gameId];
+
+        require(game.started && !game.finished, "Invalid game");
+        require(playerInfo[gameId][msg.sender].joined, "Not player");
+        require(!playerInfo[gameId][msg.sender].folded, "Already folded");
+
+        playerInfo[gameId][msg.sender].folded = true;
+
+        emit PlayerFolded(gameId, msg.sender);
+    }
+
+    // Declare winner (simplified prototype)
+    function declareWinner(
+        uint256 gameId,
+        address winner
+    ) external {
+
+        Game storage game = games[gameId];
+
+        require(game.started && !game.finished, "Invalid game");
+        require(playerInfo[gameId][winner].joined, "Invalid winner");
+        require(!playerInfo[gameId][winner].folded, "Winner folded");
+
+        uint256 activePlayers;
+
+        for (uint256 i = 0; i < game.players.length; i++) {
+            if (!playerInfo[gameId][game.players[i]].folded) {
+                activePlayers++;
+            }
+        }
+
+        require(activePlayers == 1, "Not final player");
+
+        game.finished = true;
+        game.winner = winner;
+
+        uint256 prize = game.pot;
+        game.pot = 0;
+
+        require(token.transfer(winner, prize), "Prize failed");
+
+        emit WinnerDeclared(gameId, winner, prize);
+    }
+}
